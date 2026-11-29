@@ -31,6 +31,7 @@ pub enum Cmd {
     SketchTab,
     EditorTab,
     HomeCamera,
+    HomeDashboard,
     Fit,
     ZoomIn,
     ZoomOut,
@@ -81,7 +82,7 @@ struct Group {
 }
 
 const HOME: &[Tool] = &[
-    Tool { icon: "home-dashboard", label: "Home", cmd: Cmd::NotBuilt, built: false },
+    Tool { icon: "home-dashboard", label: "Home", cmd: Cmd::HomeDashboard, built: true },
     Tool { icon: "undo", label: "Undo", cmd: Cmd::Undo, built: true },
     Tool { icon: "redo", label: "Redo", cmd: Cmd::Redo, built: true },
     Tool { icon: "history", label: "History", cmd: Cmd::History, built: true },

@@ -121,6 +121,13 @@ pub struct PrintCaddyApp {
     mobile: bool,
     show_settings: bool,
     show_projects: bool,
+    show_home: bool,
+    home_query: String,
+    home_by_name: bool,
+    home_list: bool,
+    home_welcome: bool,
+    home_guide: bool,
+    current_saved: Option<u64>,
     show_updates: bool,
     project_name: String,
     projects: Vec<SavedProject>,
@@ -247,6 +254,13 @@ impl PrintCaddyApp {
             mobile,
             show_settings: false,
             show_projects: false,
+            show_home: false,
+            home_query: String::new(),
+            home_by_name: false,
+            home_list: false,
+            home_welcome: false,
+            home_guide: true,
+            current_saved: None,
             show_updates: false,
             project_name: "Untitled".into(),
             projects: library::load(),
@@ -1496,6 +1510,10 @@ impl eframe::App for PrintCaddyApp {
         self.take_project();
         self.take_drive();
         theme::apply(ctx, self.theme, self.mobile);
+        if self.show_home {
+            self.home_dashboard(ctx);
+            return;
+        }
         let command = ctx.input(|input| input.modifiers.command);
         let undo_key =
             ctx.input(|input| command && input.key_pressed(egui::Key::Z) && !input.modifiers.shift);
@@ -2603,6 +2621,10 @@ impl PrintCaddyApp {
             }
             chrome::Cmd::Simplify => self.show_simplify = true,
             chrome::Cmd::Cookie => self.show_cookie = true,
+            chrome::Cmd::HomeDashboard => {
+                self.remember_current();
+                self.show_home = true;
+            }
             chrome::Cmd::Guide | chrome::Cmd::Bug | chrome::Cmd::NotBuilt => {
                 self.notice = "That tool is not in this build yet.".into();
             }
@@ -3597,6 +3619,279 @@ impl PrintCaddyApp {
         self.show_settings = open;
     }
 
+    fn remember_current(&mut self) {
+        if self.doc.objects().is_empty() {
+            return;
+        }
+        let name = if self.project_name.trim().is_empty() {
+            "Untitled".into()
+        } else {
+            self.project_name.clone()
+        };
+        self.current_saved = Some(library::save_or_update(
+            &mut self.projects,
+            self.current_saved,
+            &name,
+            &self.doc,
+        ));
+    }
+
+    fn home_dashboard(&mut self, ctx: &egui::Context) {
+        let mut create = false;
+        let mut back = false;
+        let mut import = false;
+        let mut open_id = None;
+        let mut delete_id = None;
+        let screen = ctx.screen_rect();
+        let ink = egui::Color32::from_rgb(87, 63, 38);
+        let title = egui::Color32::from_rgb(35, 26, 17);
+        let muted = egui::Color32::from_rgb(150, 129, 106);
+        let card = egui::Color32::from_rgb(252, 251, 248);
+        let line = egui::Color32::from_rgb(237, 229, 215);
+        let orange = egui::Color32::from_rgb(221, 121, 6);
+        egui::Area::new(egui::Id::new("home-dashboard-fill"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_rgb(250, 247, 243));
+            });
+        egui::Area::new(egui::Id::new("home-dashboard"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.set_width(screen.width());
+                ui.set_min_height(screen.height());
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_rgb(250, 247, 243))
+                    .show(ui, |ui| {
+                        egui::Frame::NONE
+                            .fill(egui::Color32::WHITE)
+                            .inner_margin(egui::Margin::symmetric(16, 12))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("PrintCaddy")
+                                            .size(23.0)
+                                            .strong()
+                                            .color(title),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("Easy 3D CAD for 3D printing")
+                                            .color(muted)
+                                            .size(14.0),
+                                    );
+                                    ui.add_space(20.0);
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.home_query)
+                                            .hint_text("Search designs")
+                                            .desired_width(320.0),
+                                    );
+                                });
+                            });
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            ui.set_width(screen.width());
+                            ui.add_space(18.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(22.0);
+                                ui.vertical(|ui| {
+                                    ui.set_max_width((screen.width() - 64.0).max(280.0));
+                                    if self.home_guide {
+                                    egui::Frame::NONE
+                                        .fill(egui::Color32::WHITE)
+                                        .stroke(egui::Stroke::new(1.0, line))
+                                        .corner_radius(10.0)
+                                        .inner_margin(16.0)
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .button(if self.home_welcome { "v" } else { ">" })
+                                                    .clicked()
+                                                {
+                                                    self.home_welcome = !self.home_welcome;
+                                                }
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Welcome to PrintCaddy")
+                                                            .size(17.0)
+                                                            .strong()
+                                                            .color(ink),
+                                                    );
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "A short guide, especially for people switching from Tinkercad",
+                                                        )
+                                                        .color(muted)
+                                                        .size(13.0),
+                                                    );
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        if ui.button("Hide").clicked() {
+                                                            self.home_guide = false;
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            if self.home_welcome {
+                                                ui.add_space(6.0);
+                                                ui.label("PrintCaddy is CAD for 3D printing, right in your browser. Free, no account, no installation.");
+                                                ui.label(egui::RichText::new("Know Tinkercad?").strong().color(orange));
+                                                ui.label("Drag shapes onto the workplane, group holes, align, and mirror. The controls are deliberately the same.");
+                                                for (name, body) in [
+                                                    ("Start a design", "\"Create new 3D design\" opens an empty workplane. An existing file goes through the tile next to it."),
+                                                    ("Place shapes", "Drag a box, cylinder, text or any other shape from the shape library onto the workplane, then set size and position."),
+                                                    ("Group in the cut-outs", "Every shape is either a solid or a cut-out. Grouping makes the cut-out remove material."),
+                                                    ("Break the edges and export", "Chamfer and fillet work on the edges you click. When done, send it to the slicer as STL or 3MF."),
+                                                ] {
+                                                    ui.label(egui::RichText::new(name).strong().color(ink));
+                                                    ui.label(body);
+                                                }
+                                            }
+                                        });
+                                    ui.add_space(16.0);
+                                    }
+                                    ui.horizontal(|ui| {
+                                        if home_tile(ui, true, "Create new 3D design") {
+                                            create = true;
+                                        }
+                                        if home_tile(ui, false, "Continue workplane") {
+                                            back = true;
+                                        }
+                                        if home_tile(ui, false, "Open a design or import geometry") {
+                                            import = true;
+                                        }
+                                    });
+                                    ui.add_space(18.0);
+                                    ui.label(
+                                        egui::RichText::new("Designs")
+                                            .size(28.0)
+                                            .strong()
+                                            .color(egui::Color32::from_rgb(85, 60, 33)),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        let count = self.projects.len();
+                                        ui.label(
+                                            egui::RichText::new(format!("Browser ({count})"))
+                                                .size(19.0)
+                                                .strong()
+                                                .color(egui::Color32::from_rgb(85, 60, 33)),
+                                        );
+                                        ui.add_space(12.0);
+                                        if ui.selectable_label(!self.home_by_name, "Recent").clicked() {
+                                            self.home_by_name = false;
+                                        }
+                                        if ui.selectable_label(self.home_by_name, "Name").clicked() {
+                                            self.home_by_name = true;
+                                        }
+                                        if ui.selectable_label(!self.home_list, "Grid").clicked() {
+                                            self.home_list = false;
+                                        }
+                                        if ui.selectable_label(self.home_list, "List").clicked() {
+                                            self.home_list = true;
+                                        }
+                                    });
+                                    ui.add_space(8.0);
+                                    let listed = library::listed_projects(&self.projects, &self.home_query, self.home_by_name);
+                                    if listed.is_empty() {
+                                        ui.label(egui::RichText::new("No designs yet").strong().size(16.0).color(ink));
+                                        ui.label("Create a 3D design and it will appear here.");
+                                    } else if self.home_list {
+                                        for project in listed {
+                                            ui.horizontal(|ui| {
+                                                let (rect, _) = ui.allocate_exact_size(egui::vec2(36.0, 28.0), egui::Sense::hover());
+                                                ui.painter().rect_filled(rect, 4.0, egui::Color32::from_rgb(0x8A, 0x98, 0xA6));
+                                                ui.label(egui::RichText::new(&project.name).strong().color(ink));
+                                                if ui.button("Open").clicked() {
+                                                    open_id = Some(project.id);
+                                                }
+                                                if ui.button("Delete").clicked() {
+                                                    delete_id = Some(project.id);
+                                                }
+                                            });
+                                        }
+                                    } else {
+                                        ui.horizontal_wrapped(|ui| {
+                                            for project in listed {
+                                                egui::Frame::NONE
+                                                    .fill(card)
+                                                    .stroke(egui::Stroke::new(1.0, line))
+                                                    .corner_radius(8.0)
+                                                    .inner_margin(10.0)
+                                                    .show(ui, |ui| {
+                                                        ui.set_width(190.0);
+                                                        let (rect, _) = ui.allocate_exact_size(egui::vec2(190.0, 110.0), egui::Sense::hover());
+                                                        ui.painter().rect_filled(rect, 6.0, egui::Color32::from_rgb(248, 245, 239));
+                                                        ui.painter().rect_filled(
+                                                            egui::Rect::from_center_size(rect.center(), egui::vec2(54.0, 40.0)),
+                                                            4.0,
+                                                            egui::Color32::from_rgb(0x8A, 0x98, 0xA6),
+                                                        );
+                                                        ui.label(egui::RichText::new(&project.name).strong().color(ink));
+                                                        ui.horizontal(|ui| {
+                                                            if ui.button("Open").clicked() {
+                                                                open_id = Some(project.id);
+                                                            }
+                                                            if ui.button("Delete").clicked() {
+                                                                delete_id = Some(project.id);
+                                                            }
+                                                        });
+                                                    });
+                                            }
+                                        });
+                                    }
+                                });
+                            });
+                            ui.add_space(28.0);
+                        });
+                    });
+            });
+        if create {
+            self.doc = printcaddy_core::Document::new();
+            self.history = History::default();
+            self.project_name = "Untitled".into();
+            self.current_saved = None;
+            self.show_home = false;
+            self.notice = "New design. The workplane is empty.".into();
+        }
+        if back {
+            self.show_home = false;
+        }
+        if import {
+            self.show_home = false;
+            self.show_import = true;
+        }
+        if let Some(id) = open_id {
+            match library::open_saved(&self.projects, id) {
+                Ok(doc) => {
+                    let name = self
+                        .projects
+                        .iter()
+                        .find(|project| project.id == id)
+                        .map(|project| project.name.clone())
+                        .unwrap_or_else(|| "Design".into());
+                    self.doc = doc;
+                    self.history = History::default();
+                    self.project_name = name.clone();
+                    self.current_saved = Some(id);
+                    self.show_home = false;
+                    self.notice = format!("Opened {name}.");
+                }
+                Err(err) => self.notice = err.to_string(),
+            }
+        }
+        if let Some(id) = delete_id {
+            self.projects.retain(|project| project.id != id);
+            if self.current_saved == Some(id) {
+                self.current_saved = None;
+            }
+            library::store(&self.projects);
+            self.notice = "Deleted the design.".into();
+        }
+    }
+
     fn projects_window(&mut self, ctx: &egui::Context) {
         if !self.show_projects {
             return;
@@ -4275,6 +4570,42 @@ fn colour_from_hex(text: &str) -> printcaddy_core::Color {
     u32::from_str_radix(hex, 16)
         .map(printcaddy_core::Color::from_hex)
         .unwrap_or(DEFAULT_MODEL_COLOR)
+}
+
+fn home_tile(ui: &mut egui::Ui, create: bool, label: &str) -> bool {
+    let ink = Color32::from_rgb(87, 63, 38);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(250.0, 88.0), Sense::click());
+    let fill = if response.hovered() {
+        Color32::from_rgb(255, 250, 244)
+    } else {
+        Color32::from_rgb(252, 251, 248)
+    };
+    let border = if response.hovered() {
+        Color32::from_rgb(243, 164, 82)
+    } else {
+        Color32::from_rgb(237, 229, 215)
+    };
+    ui.painter().rect_filled(rect, 8.0, fill);
+    ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    let icon = Rect::from_min_size(rect.min + egui::vec2(16.0, 22.0), egui::vec2(44.0, 44.0));
+    if create {
+        ui.painter().rect_filled(icon, 8.0, Color32::from_rgb(221, 121, 6));
+        ui.painter().text(
+            icon.center(),
+            egui::Align2::CENTER_CENTER,
+            "+",
+            egui::FontId::proportional(26.0),
+            Color32::WHITE,
+        );
+    }
+    ui.painter().text(
+        icon.right_center() + egui::vec2(14.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(15.0),
+        ink,
+    );
+    response.clicked()
 }
 
 fn swatch(ui: &mut egui::Ui, color: printcaddy_core::Color) -> egui::Response {

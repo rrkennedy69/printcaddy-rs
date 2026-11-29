@@ -1,5 +1,13 @@
 # Parity
 
+Round J turns on the Home dashboard.
+
+Home opens the start page over the editor. The bar says PrintCaddy and “Easy 3D CAD for 3D printing”, with a search field. The welcome guide folds open, and Hide puts it away. The tiles are Create new 3D design, Continue workplane, and Open a design or import geometry. Designs saved in this browser are listed under Browser, newest first or by name, as a grid or a list. Opening one returns to the editor. A new design starts empty. The swatch on a card is the default `#8A98A6`.
+
+Still different: no server folder, no backup zip, no Tinkercad import, and no Image to SVG. The welcome guide is the first steps, not the whole live essay.
+
+Shots: `docs/shots/parity/rust-j-home.png`, `live-j-home.png`.
+
 Round I makes solid bodies opaque again.
 
 A new body is wound so its near face was treated as a back face and thrown away, and the painter left egui's premultiplied blend on. You saw the far wall, and the shape behind it, through the gap. Solids now keep the near surface, write depth, and replace the pixel. A hole, a body marked transparent, and the X-ray theme stay see-through and are drawn after the solids, far ones first.
