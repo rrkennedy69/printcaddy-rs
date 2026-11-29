@@ -29,6 +29,24 @@ pub fn save(name: String, body: String, note: DriveNote) {
     }
 }
 
+pub fn sign_in(note: DriveNote) {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(async move {
+        let message = match token().await {
+            Ok(_) => "Signed in with Google.".to_string(),
+            Err(err) => err,
+        };
+        *note.borrow_mut() = Some(message);
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        *note.borrow_mut() = Some(
+            "Google sign-in runs in the browser. The existing client must allow this site as a JavaScript origin."
+                .into(),
+        );
+    }
+}
+
 pub fn open_latest(note: DriveNote, file: DriveFile) {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_futures::spawn_local(async move {

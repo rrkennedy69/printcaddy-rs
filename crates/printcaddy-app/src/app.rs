@@ -6,7 +6,8 @@ use egui::{Color32, Pos2, Rect, Sense};
 use printcaddy_core::{
     approximate_layer, bambu_material, bambu_materials, document_from_obj, document_from_step,
     document_to_obj, document_to_step, document_to_stl, export_3mf, export_bambu_3mf,
-    extract_loaded_filaments, import_3mf, import_bambu_3mf, import_dxf, import_stl, import_svg,
+    extract_loaded_filaments, import_3mf, import_bambu_3mf, import_capture, import_dxf, import_stl,
+    import_svg, otsu, trace_outline, TraceOptions,
     ray_plane_y, slice_plate, snap_mm, standard_settings, AlignAxis, AlignTarget, BooleanOp,
     Document, FilamentRef, Object,
     History, InfillPattern, LoadedFilament, ObjectId, PathKind, PresetId, Ray, Shape, SketchDef,
@@ -133,6 +134,14 @@ pub struct PrintCaddyApp {
     naming_folder: bool,
     show_tinkercad: bool,
     show_trace: bool,
+    awaiting_tinkercad: bool,
+    awaiting_trace: bool,
+    trace_auto: bool,
+    trace_threshold: u8,
+    trace_invert: bool,
+    trace_detail: u8,
+    trace_specks: u32,
+    trace_width: f32,
     install_banner: bool,
     current_saved: Option<u64>,
     show_updates: bool,
@@ -273,6 +282,14 @@ impl PrintCaddyApp {
             naming_folder: false,
             show_tinkercad: false,
             show_trace: false,
+            awaiting_tinkercad: false,
+            awaiting_trace: false,
+            trace_auto: true,
+            trace_threshold: 128,
+            trace_invert: false,
+            trace_detail: 3,
+            trace_specks: 8,
+            trace_width: 80.0,
             install_banner: !library::install_dismissed()
                 && !library::install_snoozed(library::install_snooze_stamp(), library::now_ms()),
             current_saved: None,
@@ -572,6 +589,16 @@ impl PrintCaddyApp {
             }
             return;
         }
+        if self.awaiting_trace {
+            self.awaiting_trace = false;
+            self.import_traced(&name, &bytes);
+            return;
+        }
+        if name.to_ascii_lowercase().ends_with(".json") {
+            self.import_capture_file(&bytes);
+            return;
+        }
+        self.awaiting_tinkercad = false;
         if name.to_lowercase().ends_with(".zip") {
             let (found, folders) = library::unpack_design_backup(&bytes);
             let mut added = 0;
@@ -614,6 +641,64 @@ impl PrintCaddyApp {
             Err(err) => {
                 self.history.cancel();
                 self.notice = err;
+            }
+        }
+    }
+
+    fn import_capture_file(&mut self, bytes: &[u8]) {
+        self.history.end();
+        self.history.begin(&self.doc);
+        match import_capture(&mut self.doc, bytes) {
+            Ok(count) => {
+                self.history.end();
+                self.show_tinkercad = false;
+                self.show_home = false;
+                self.notice = format!("Imported {count} shape(s) from Tinkercad, in #8A98A6.");
+            }
+            Err(err) => {
+                self.history.cancel();
+                self.notice = err;
+            }
+        }
+    }
+
+    fn import_traced(&mut self, name: &str, bytes: &[u8]) {
+        let image = match image::load_from_memory(bytes) {
+            Ok(image) => image.to_luma8(),
+            Err(_) => {
+                self.notice = format!("Could not read {name}. Use a PNG or JPG.");
+                return;
+            }
+        };
+        let (width, height, gray) = fit_trace(image.width() as usize, image.height() as usize, image.as_raw());
+        let mut options = TraceOptions {
+            threshold: self.trace_threshold,
+            invert: self.trace_invert,
+            detail: self.trace_detail,
+            specks: self.trace_specks,
+            width_mm: self.trace_width,
+        };
+        if self.trace_auto {
+            options.threshold = otsu(&gray);
+            self.trace_threshold = options.threshold;
+        }
+        let svg = trace_outline(width, height, &gray, options);
+        if !svg.contains("<path") {
+            self.notice = "Nothing dark enough to trace. Lower the threshold or turn Invert on.".into();
+            return;
+        }
+        self.history.end();
+        self.history.begin(&self.doc);
+        match import_svg(&mut self.doc, svg.as_bytes()) {
+            Ok(()) => {
+                self.history.end();
+                self.show_trace = false;
+                self.show_home = false;
+                self.notice = format!("Traced {name} into an outline, {width_mm:.0} mm wide.", width_mm = self.trace_width);
+            }
+            Err(err) => {
+                self.history.cancel();
+                self.notice = err.to_string();
             }
         }
     }
@@ -3678,7 +3763,19 @@ impl PrintCaddyApp {
             let Ok(search) = window.location().search() else {
                 return;
             };
-            if search.contains("shot=home-designs") {
+            if search.contains("shot=j3-tinkercad") {
+                self.projects.clear();
+                self.folders.clear();
+                self.install_banner = true;
+                self.show_home = true;
+                self.show_tinkercad = true;
+            } else if search.contains("shot=j3-svgtrace") {
+                self.projects.clear();
+                self.folders.clear();
+                self.install_banner = true;
+                self.show_home = true;
+                self.show_trace = true;
+            } else if search.contains("shot=home-designs") {
                 self.folders = vec!["Parts".into()];
                 self.projects = vec![
                     crate::library::SavedProject { id: 1, name: "Bracket".into(), body: "{}".into(), folder: Some("Parts".into()) },
@@ -3687,7 +3784,7 @@ impl PrintCaddyApp {
                 self.open_folder = Some("Parts".into());
                 self.projects.push(crate::library::SavedProject { id: 3, name: "Handle".into(), body: "{}".into(), folder: Some("Parts".into()) });
                 self.show_home = true;
-            } else if search.contains("shot=home") {
+            } else if search.contains("shot=j3-home") || search.contains("shot=home") {
                 self.projects.clear();
                 self.folders.clear();
                 self.open_folder = None;
@@ -3772,6 +3869,8 @@ impl PrintCaddyApp {
                                             }
                                         }
                                     });
+                                    let (lang_icon, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                                    draw_glyph(ui.painter(), lang_icon, "language", ink);
                                     ui.menu_button("System", |ui| {
                                         for theme in crate::theme::ThemeId::ALL {
                                             if ui.selectable_label(self.theme == theme, theme.label()).clicked() {
@@ -3780,6 +3879,8 @@ impl PrintCaddyApp {
                                             }
                                         }
                                     });
+                                    let (theme_icon, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                                    draw_glyph(ui.painter(), theme_icon, "theme", ink);
                                 });
                             });
                         });
@@ -3798,10 +3899,9 @@ impl PrintCaddyApp {
                                         .inner_margin(16.0)
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
-                                                if ui
-                                                    .button(if self.home_welcome { "v" } else { ">" })
-                                                    .clicked()
-                                                {
+                                                let (chev, chev_hit) = ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::click());
+                                                draw_glyph(ui.painter(), chev, if self.home_welcome { "down" } else { "chevron" }, ink);
+                                                if chev_hit.clicked() {
                                                     self.home_welcome = !self.home_welcome;
                                                 }
                                                 ui.vertical(|ui| {
@@ -3822,7 +3922,9 @@ impl PrintCaddyApp {
                                                 ui.with_layout(
                                                     egui::Layout::right_to_left(egui::Align::Center),
                                                     |ui| {
-                                                        if ui.button("Hide").clicked() {
+                                                        let (mark, hit) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+                                                        draw_glyph(ui.painter(), mark, "close", muted);
+                                                        if hit.clicked() {
                                                             self.home_guide = false;
                                                         }
                                                     },
@@ -3846,12 +3948,14 @@ impl PrintCaddyApp {
                                         });
                                     ui.add_space(16.0);
                                     }
+                                    let tile_w = ((ui.available_width() - 32.0) / 5.0).clamp(168.0, 250.0);
                                     ui.horizontal(|ui| {
-                                        if home_tile(ui, "create", "Create new 3D design") { create = true; }
-                                        if home_tile(ui, "clock", "Continue workplane") { back = true; }
-                                        if home_tile(ui, "box", "Open a design or import geometry") { import = true; }
-                                        if home_tile(ui, "box", "Import from Tinkercad") { tinkercad = true; }
-                                        if home_tile(ui, "image", "Image to SVG") { trace = true; }
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        if home_tile(ui, "create", "Create new 3D design", tile_w) { create = true; }
+                                        if home_tile(ui, "clock", "Continue workplane", tile_w) { back = true; }
+                                        if home_tile(ui, "import", "Open a design or import geometry", tile_w) { import = true; }
+                                        if home_tile(ui, "import", "Import from Tinkercad", tile_w) { tinkercad = true; }
+                                        if home_tile(ui, "chart", "Image to SVG", tile_w) { trace = true; }
                                     });
                                     ui.add_space(12.0);
                                     if self.install_banner {
@@ -3862,20 +3966,36 @@ impl PrintCaddyApp {
                                             .inner_margin(14.0)
                                             .show(ui, |ui| {
                                                 ui.horizontal(|ui| {
-                                                    ui.label(egui::RichText::new("Install PrintCaddy as an app").strong().color(egui::Color32::from_rgb(74, 47, 16)));
-                                                    if ui.button("Install now").clicked() && !files::prompt_install() {
-                                                        self.notice = "This browser has not offered to install the page. Chrome or Edge on https can.".into();
-                                                    }
-                                                    if ui.button("Not now").clicked() {
-                                                        library::snooze_install(library::now_ms());
-                                                        self.install_banner = false;
-                                                    }
-                                                    if ui.button("×").clicked() {
-                                                        library::dismiss_install();
-                                                        self.install_banner = false;
-                                                    }
+                                                    let (badge, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+                                                    ui.painter().rect_filled(badge, 8.0, orange);
+                                                    draw_glyph(ui.painter(), badge.shrink(8.0), "download", Color32::WHITE);
+                                                    ui.vertical(|ui| {
+                                                        ui.set_width((ui.available_width() - 180.0).max(160.0));
+                                                        ui.label(egui::RichText::new("Install PrintCaddy as an app").strong().size(15.0).color(egui::Color32::from_rgb(74, 47, 16)));
+                                                        ui.label(egui::RichText::new("As an app, PrintCaddy starts faster, works without internet, has its own icon and window, and does not have to be loaded again each time. You lose nothing: your designs stay as they are, and PrintCaddy still tells you when a new version is out.").size(13.0).color(egui::Color32::from_rgb(90, 58, 24)));
+                                                    });
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                                        let (mark, hit) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                                                        draw_glyph(ui.painter(), mark, "close", egui::Color32::from_rgb(120, 80, 40));
+                                                        if hit.clicked() {
+                                                            library::dismiss_install();
+                                                            self.install_banner = false;
+                                                        }
+                                                        ui.vertical(|ui| {
+                                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                                            let install = egui::Button::new(egui::RichText::new("Install now").color(Color32::WHITE).strong())
+                                                                .fill(orange)
+                                                                .corner_radius(8.0);
+                                                            if ui.add(install).clicked() && !files::prompt_install() {
+                                                                self.notice = "This browser has not offered to install the page. Chrome or Edge on https can.".into();
+                                                            }
+                                                            if ui.add(egui::Button::new("Not now").frame(false)).clicked() {
+                                                                library::snooze_install(library::now_ms());
+                                                                self.install_banner = false;
+                                                            }
+                                                        });
+                                                    });
                                                 });
-                                                ui.label("As an app, PrintCaddy starts faster, works without internet, has its own icon and window, and does not have to be loaded again each time. You lose nothing: your designs stay as they are, and PrintCaddy still tells you when a new version is out.");
                                             });
                                         ui.add_space(12.0);
                                     }
@@ -3883,17 +4003,19 @@ impl PrintCaddyApp {
                                         let count = self.projects.len();
                                         ui.label(egui::RichText::new(format!("Designs ({count})")).size(28.0).strong().color(egui::Color32::from_rgb(85, 60, 33)));
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if ui.selectable_label(self.home_list, "List").clicked() { self.home_list = true; }
-                                            if ui.selectable_label(!self.home_list, "Grid").clicked() { self.home_list = false; }
+                                            if icon_choice(ui, "list", self.home_list) { self.home_list = true; }
+                                            if icon_choice(ui, "grid", !self.home_list) { self.home_list = false; }
                                             egui::ComboBox::from_id_salt("home-sort")
                                                 .selected_text(if self.home_by_name { "Name" } else { "Recent" })
                                                 .show_ui(ui, |ui| {
                                                     ui.selectable_value(&mut self.home_by_name, false, "Recent");
                                                     ui.selectable_value(&mut self.home_by_name, true, "Name");
                                                 });
-                                            if ui.button("Restore backup").clicked() { restore = true; }
-                                            if ui.button("Back up all").clicked() { backup = true; }
-                                            if ui.button("New folder").clicked() { self.naming_folder = true; }
+                                            let (sort_icon, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                                            draw_glyph(ui.painter(), sort_icon, "sort", ink);
+                                            if text_icon_button(ui, "restore", "Restore backup").clicked() { restore = true; }
+                                            if text_icon_button(ui, "archive", "Back up all").clicked() { backup = true; }
+                                            if text_icon_button(ui, "folder", "New folder").clicked() { self.naming_folder = true; }
                                         });
                                     });
                                     if let Some(folder) = &self.open_folder {
@@ -4017,21 +4139,25 @@ impl PrintCaddyApp {
                                             }
                                         });
                                     }
-                                    ui.add_space(22.0);
-                                    ui.separator();
+                                    ui.add_space(28.0);
                                     ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new("User guide").color(ink));
+                                        ui.label(egui::RichText::new("User guide").color(ink).size(14.0));
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.label("v1");
-                                            if ui.button("What is new?").clicked() {
+                                            ui.label(egui::RichText::new("v1").color(ink).size(14.0));
+                                            ui.label(egui::RichText::new("·").color(muted));
+                                            if ui.link("What is new?").clicked() {
                                                 self.show_home = false;
                                                 self.show_updates = true;
                                             }
-                                            ui.label("Source code & license (MIT)");
+                                            ui.label(egui::RichText::new("·").color(muted));
+                                            ui.label(egui::RichText::new("Source code & license (MIT)").color(ink).size(14.0));
                                         });
                                     });
+                                    ui.add_space(8.0);
                                     ui.label(egui::RichText::new("Tinkercad is a trademark of Autodesk, Inc. PrintCaddy is an independent project and is not affiliated with, endorsed or sponsored by Autodesk.").size(12.0).color(muted));
+                                    ui.add_space(4.0);
                                     ui.label(egui::RichText::new("PrintCaddy — this Rust port. The live site is based on layerling by hermedia, licensed under the GNU AGPL-3.0.").size(12.0).color(muted));
+                                    ui.add_space(10.0);
                                     if ui.button("Check for updates").clicked() {
                                         self.show_home = false;
                                         self.show_updates = true;
@@ -4104,16 +4230,45 @@ impl PrintCaddyApp {
             }
             library::store(&self.projects);
         }
+        let signed = self.drive_text.starts_with("Signed in");
+        egui::Area::new(egui::Id::new("google-chip"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(egui::pos2(screen.right() - 248.0, screen.bottom() - 52.0))
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(Color32::WHITE)
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(220, 214, 206)))
+                    .corner_radius(20.0)
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.0, egui::Color32::from_rgb(160, 160, 160));
+                            ui.label(if signed { "Signed in" } else { "Not signed in" });
+                            let sign = egui::Button::new(egui::RichText::new("Sign in with Google").color(Color32::WHITE).size(13.0))
+                                .fill(egui::Color32::from_rgb(26, 115, 232))
+                                .corner_radius(6.0);
+                            if ui.add(sign).clicked() {
+                                drive::sign_in(self.drive_note.clone());
+                            }
+                        });
+                    });
+            });
         if self.show_tinkercad {
-            egui::Window::new("Import from Tinkercad").show(ctx, |ui| {
-                ui.label("Easiest way");
+            egui::Window::new("Import from Tinkercad")
+                .order(egui::Order::Tooltip)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, -40.0))
+                .collapsible(false)
+                .resizable(false)
+                .min_width(480.0)
+                .show(ctx, |ui| {
+                ui.label(egui::RichText::new("Easiest way").strong());
                 ui.label("1. In Tinkercad, click Export, then .STL. A file is saved.");
                 ui.label("2. Choose that file below. Each object comes in as its own piece, in #8A98A6. Holes stay holes when the file says so.");
-                ui.label("STL, OBJ, SVG and 3MF use this port's importer. A bookmark .json or .lyl needs the live converter, which is not in this build.");
+                ui.label("A bookmark .json (tinkercad-evaluated-world-v1) is converted here. STL, OBJ, SVG and 3MF use the same importer as Open.");
                 if ui.button("Choose file…").clicked() {
-                    self.show_tinkercad = false;
-                    self.show_home = false;
-                    self.show_import = true;
+                    self.awaiting_tinkercad = true;
+                    files::pick_file(self.incoming.clone(), ".json,.stl,.obj,.svg,.3mf,.zip");
                 }
                 if ui.button("Close").clicked() {
                     self.show_tinkercad = false;
@@ -4121,14 +4276,38 @@ impl PrintCaddyApp {
             });
         }
         if self.show_trace {
-            egui::Window::new("Image to SVG").show(ctx, |ui| {
+            egui::Window::new("Image to SVG")
+                .order(egui::Order::Tooltip)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, -20.0))
+                .collapsible(false)
+                .resizable(false)
+                .min_width(420.0)
+                .show(ctx, |ui| {
                 ui.label("Choose a picture to start. Logos, drawings and clear photos with good contrast work best.");
-                ui.label("This build traces a light picture into one dark outline and adds it as a sketch. Width follows the picture.");
+                ui.label("One colour outline is the default. The picture becomes an SVG outline and is added as a shape.");
+                ui.horizontal(|ui| {
+                    ui.label("Style");
+                    ui.label(if self.trace_invert { "Inverted" } else { "One colour outline" });
+                });
+                let mut threshold = self.trace_threshold as i32;
+                if ui.add(egui::Slider::new(&mut threshold, 0..=255).text("Threshold")).changed() {
+                    self.trace_threshold = threshold as u8;
+                    self.trace_auto = false;
+                }
+                if ui.checkbox(&mut self.trace_invert, "Invert").changed() {}
+                let mut detail = self.trace_detail as i32;
+                if ui.add(egui::Slider::new(&mut detail, 1..=5).text("Detail")).changed() {
+                    self.trace_detail = detail as u8;
+                }
+                let mut specks = self.trace_specks as i32;
+                if ui.add(egui::Slider::new(&mut specks, 0..=40).text("Specks")).changed() {
+                    self.trace_specks = specks as u32;
+                }
+                ui.add(egui::Slider::new(&mut self.trace_width, 10.0..=300.0).text("Width mm"));
+                ui.label("Threshold starts at 128 and switches to the picture's own cut when you choose a file, unless you have moved the slider.");
                 if ui.button("Choose a picture…").clicked() {
-                    self.show_trace = false;
-                    self.show_home = false;
-                    self.show_import = true;
-                    self.notice = "Choose a PNG or JPG. If it is an SVG already, it imports as a sketch.".into();
+                    self.awaiting_trace = true;
+                    files::pick_file(self.incoming.clone(), ".png,.jpg,.jpeg,image/png,image/jpeg");
                 }
                 if ui.button("Close").clicked() {
                     self.show_trace = false;
@@ -4817,9 +4996,9 @@ fn colour_from_hex(text: &str) -> printcaddy_core::Color {
         .unwrap_or(DEFAULT_MODEL_COLOR)
 }
 
-fn home_tile(ui: &mut egui::Ui, kind: &str, label: &str) -> bool {
-    let ink = Color32::from_rgb(87, 63, 38);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(250.0, 88.0), Sense::click());
+fn home_tile(ui: &mut egui::Ui, kind: &str, label: &str, width: f32) -> bool {
+    let ink = Color32::from_rgb(86, 62, 37);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 88.0), Sense::click());
     let fill = if response.hovered() {
         Color32::from_rgb(255, 250, 244)
     } else {
@@ -4832,28 +5011,198 @@ fn home_tile(ui: &mut egui::Ui, kind: &str, label: &str) -> bool {
     };
     ui.painter().rect_filled(rect, 8.0, fill);
     ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
-    let icon = Rect::from_min_size(rect.min + egui::vec2(14.0, 22.0), egui::vec2(36.0, 44.0));
-    let mark = match kind {
-        "create" => "+",
-        "clock" => "◷",
-        "image" => "▣",
-        _ => "⧉",
-    };
     if kind == "create" {
-        let square = Rect::from_min_size(icon.min, egui::vec2(36.0, 36.0));
+        let square = Rect::from_min_size(rect.min + egui::vec2(14.0, 22.0), egui::vec2(44.0, 44.0));
         ui.painter().rect_filled(square, 8.0, Color32::from_rgb(221, 121, 6));
-        ui.painter().text(square.center(), egui::Align2::CENTER_CENTER, mark, egui::FontId::proportional(22.0), Color32::WHITE);
+        draw_glyph(ui.painter(), square.shrink(12.0), "plus", Color32::WHITE);
+        let galley = ui.painter().layout(
+            label.to_string(),
+            egui::FontId::new(16.0, egui::FontFamily::Proportional),
+            ink,
+            (rect.right() - square.right() - 20.0).max(70.0),
+        );
+        ui.painter().galley(square.right_top() + egui::vec2(12.0, 6.0), galley, ink);
     } else {
-        ui.painter().text(icon.left_center() + egui::vec2(10.0, 0.0), egui::Align2::CENTER_CENTER, mark, egui::FontId::proportional(22.0), ink);
+        let icon = Rect::from_min_size(rect.min + egui::vec2(16.0, 28.0), egui::vec2(28.0, 28.0));
+        draw_glyph(ui.painter(), icon, kind, ink);
+        let galley = ui.painter().layout(
+            label.to_string(),
+            egui::FontId::new(16.0, egui::FontFamily::Proportional),
+            ink,
+            (rect.right() - icon.right() - 18.0).max(70.0),
+        );
+        ui.painter().galley(icon.right_top() + egui::vec2(12.0, -4.0), galley, ink);
     }
-    let galley = ui.painter().layout(
-        label.to_string(),
-        egui::FontId::proportional(14.0),
-        ink,
-        (rect.right() - icon.right() - 24.0).max(80.0),
-    );
-    ui.painter().galley(icon.right_top() + egui::vec2(12.0, 8.0), galley, ink);
     response.clicked()
+}
+
+fn text_icon_button(ui: &mut egui::Ui, kind: &str, label: &str) -> egui::Response {
+    let ink = Color32::from_rgb(86, 62, 37);
+    let line = Color32::from_rgb(220, 210, 196);
+    let width = 18.0 + 8.0 + label.len() as f32 * 7.2;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width.max(96.0), 32.0), Sense::click());
+    ui.painter().rect_filled(rect, 8.0, Color32::WHITE);
+    ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    let icon = Rect::from_min_size(rect.min + egui::vec2(8.0, 7.0), egui::vec2(18.0, 18.0));
+    draw_glyph(ui.painter(), icon, kind, ink);
+    ui.painter().text(
+        icon.right_center() + egui::vec2(6.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.0),
+        ink,
+    );
+    response
+}
+
+fn icon_choice(ui: &mut egui::Ui, kind: &str, on: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::click());
+    let fill = if on { Color32::from_rgb(55, 42, 30) } else { Color32::WHITE };
+    let ink = if on { Color32::WHITE } else { Color32::from_rgb(86, 62, 37) };
+    ui.painter().rect_filled(rect, 8.0, fill);
+    ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, Color32::from_rgb(220, 210, 196)), egui::StrokeKind::Inside);
+    draw_glyph(ui.painter(), rect.shrink(8.0), kind, ink);
+    response.clicked()
+}
+
+fn draw_glyph(painter: &egui::Painter, rect: Rect, kind: &str, color: Color32) {
+    let stroke = egui::Stroke::new(1.8, color);
+    let c = rect.center();
+    let line = |a: Pos2, b: Pos2| painter.line_segment([a, b], stroke);
+    match kind {
+        "plus" | "create" => {
+            line(Pos2::new(rect.left(), c.y), Pos2::new(rect.right(), c.y));
+            line(Pos2::new(c.x, rect.top()), Pos2::new(c.x, rect.bottom()));
+        }
+        "clock" => {
+            painter.circle_stroke(c, rect.width() * 0.42, stroke);
+            line(c, Pos2::new(c.x, rect.top() + rect.height() * 0.22));
+            line(c, Pos2::new(rect.right() - rect.width() * 0.22, c.y));
+        }
+        "import" => {
+            let box_top = rect.top() + rect.height() * 0.38;
+            line(Pos2::new(rect.left(), box_top), Pos2::new(rect.left(), rect.bottom()));
+            line(Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom()));
+            line(Pos2::new(rect.right(), rect.bottom()), Pos2::new(rect.right(), box_top));
+            line(Pos2::new(rect.left(), box_top), Pos2::new(rect.left() + rect.width() * 0.22, box_top));
+            line(Pos2::new(rect.right() - rect.width() * 0.22, box_top), Pos2::new(rect.right(), box_top));
+            line(Pos2::new(c.x, rect.top()), Pos2::new(c.x, box_top + 2.0));
+            line(Pos2::new(c.x - 4.0, box_top - 2.0), Pos2::new(c.x, box_top + 2.0));
+            line(Pos2::new(c.x + 4.0, box_top - 2.0), Pos2::new(c.x, box_top + 2.0));
+        }
+        "chart" => {
+            line(Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom()));
+            line(Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.left(), rect.top()));
+            painter.line(
+                vec![
+                    Pos2::new(rect.left() + 2.0, rect.bottom() - 4.0),
+                    Pos2::new(rect.left() + rect.width() * 0.4, c.y),
+                    Pos2::new(rect.right() - 2.0, rect.top() + 3.0),
+                ],
+                stroke,
+            );
+        }
+        "folder" => {
+            line(Pos2::new(rect.left(), rect.top() + 6.0), Pos2::new(rect.left() + rect.width() * 0.42, rect.top() + 6.0));
+            line(Pos2::new(rect.left() + rect.width() * 0.42, rect.top() + 6.0), Pos2::new(rect.left() + rect.width() * 0.55, rect.top()));
+            line(Pos2::new(rect.left() + rect.width() * 0.55, rect.top()), Pos2::new(rect.right(), rect.top()));
+            line(Pos2::new(rect.right(), rect.top()), Pos2::new(rect.right(), rect.bottom()));
+            line(Pos2::new(rect.right(), rect.bottom()), Pos2::new(rect.left(), rect.bottom()));
+            line(Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.left(), rect.top() + 6.0));
+            line(Pos2::new(c.x, rect.top() + 4.0), Pos2::new(c.x, rect.bottom() - 4.0));
+            line(Pos2::new(c.x - 3.0, rect.center().y - 1.0), Pos2::new(c.x + 3.0, rect.center().y - 1.0));
+        }
+        "archive" => {
+            line(rect.left_top(), rect.right_top());
+            line(rect.right_top(), rect.right_bottom());
+            line(rect.right_bottom(), rect.left_bottom());
+            line(rect.left_bottom(), rect.left_top());
+            line(Pos2::new(rect.left(), c.y), Pos2::new(rect.right(), c.y));
+        }
+        "restore" => {
+            line(rect.left_bottom(), rect.right_bottom());
+            line(rect.left_bottom(), Pos2::new(rect.left(), c.y));
+            line(rect.right_bottom(), Pos2::new(rect.right(), c.y));
+            line(Pos2::new(c.x, rect.top()), Pos2::new(c.x, rect.bottom() - 3.0));
+            line(Pos2::new(c.x - 4.0, rect.top() + 4.0), Pos2::new(c.x, rect.top()));
+            line(Pos2::new(c.x + 4.0, rect.top() + 4.0), Pos2::new(c.x, rect.top()));
+        }
+        "grid" => {
+            let mid_x = c.x;
+            let mid_y = c.y;
+            line(Pos2::new(mid_x, rect.top()), Pos2::new(mid_x, rect.bottom()));
+            line(Pos2::new(rect.left(), mid_y), Pos2::new(rect.right(), mid_y));
+            painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
+        }
+        "sort" => {
+            for (step, reach) in [(0.2, 1.0), (0.5, 0.7), (0.8, 0.4)] {
+                let y = rect.top() + rect.height() * step;
+                line(Pos2::new(rect.left(), y), Pos2::new(rect.left() + rect.width() * reach, y));
+            }
+        }
+        "list" => {
+            for step in [0.2, 0.5, 0.8] {
+                let y = rect.top() + rect.height() * step;
+                line(Pos2::new(rect.left(), y), Pos2::new(rect.right(), y));
+            }
+        }
+        "theme" => {
+            painter.circle_stroke(c, rect.width() * 0.28, stroke);
+            for (dx, dy) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
+                let inner = rect.width() * 0.38;
+                let outer = rect.width() * 0.48;
+                line(
+                    Pos2::new(c.x + dx * inner, c.y + dy * inner),
+                    Pos2::new(c.x + dx * outer, c.y + dy * outer),
+                );
+            }
+        }
+        "language" => {
+            painter.circle_stroke(c, rect.width() * 0.42, stroke);
+            line(Pos2::new(c.x, rect.top() + 1.0), Pos2::new(c.x, rect.bottom() - 1.0));
+            line(Pos2::new(rect.left() + 1.0, c.y), Pos2::new(rect.right() - 1.0, c.y));
+        }
+        "download" => {
+            line(Pos2::new(c.x, rect.top()), Pos2::new(c.x, rect.bottom() - 4.0));
+            line(Pos2::new(c.x - 4.0, rect.bottom() - 8.0), Pos2::new(c.x, rect.bottom() - 4.0));
+            line(Pos2::new(c.x + 4.0, rect.bottom() - 8.0), Pos2::new(c.x, rect.bottom() - 4.0));
+            line(Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom()));
+        }
+        "chevron" => {
+            line(Pos2::new(rect.left() + 2.0, rect.top() + 2.0), Pos2::new(rect.right() - 2.0, c.y));
+            line(Pos2::new(rect.right() - 2.0, c.y), Pos2::new(rect.left() + 2.0, rect.bottom() - 2.0));
+        }
+        "down" => {
+            line(Pos2::new(rect.left() + 2.0, rect.top() + 4.0), Pos2::new(c.x, rect.bottom() - 2.0));
+            line(Pos2::new(c.x, rect.bottom() - 2.0), Pos2::new(rect.right() - 2.0, rect.top() + 4.0));
+        }
+        "close" => {
+            line(rect.left_top(), rect.right_bottom());
+            line(rect.right_top(), rect.left_bottom());
+        }
+        _ => {
+            painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+        }
+    }
+}
+
+fn fit_trace(width: usize, height: usize, gray: &[u8]) -> (usize, usize, Vec<u8>) {
+    let long = width.max(height);
+    if long <= 700 || width == 0 || height == 0 {
+        return (width, height, gray.to_vec());
+    }
+    let scale = 700.0 / long as f32;
+    let next_w = ((width as f32) * scale).round().max(1.0) as usize;
+    let next_h = ((height as f32) * scale).round().max(1.0) as usize;
+    let mut out = vec![0u8; next_w * next_h];
+    for y in 0..next_h {
+        for x in 0..next_w {
+            let src_x = (x * width / next_w).min(width - 1);
+            let src_y = (y * height / next_h).min(height - 1);
+            out[y * next_w + x] = gray[src_y * width + src_x];
+        }
+    }
+    (next_w, next_h, out)
 }
 
 fn swatch(ui: &mut egui::Ui, color: printcaddy_core::Color) -> egui::Response {

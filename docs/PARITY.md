@@ -1,10 +1,20 @@
 # Parity
 
+Round J3 finishes the Home leftovers that could be made solid.
+
+The five tiles and the toolbar use drawn icons: plus, clock, open box with an arrow, a chart, folder, archive, restore, sort, grid, and list, plus a sun and a globe on System and EN. Tile labels are 16 px. Buttons are rounded with a border. The install card puts the download mark on the left, the title and sentence in the middle, and a filled orange Install now with Not now under it and an X on the right. Welcome uses a chevron and an X. The footer keeps User guide on the left and the license, What is new?, and the version on the right. A chip at the bottom right says Not signed in and Sign in with Google. It uses the client id the live site already ships. No new client was created.
+
+Import from Tinkercad accepts a bookmark `.json` in `tinkercad-evaluated-world-v1`: each world-space mesh becomes a body in `#8A98A6`, and a shape tagged as a hole stays a hole. STL, OBJ, SVG, and 3MF still use the existing importer. Image to SVG traces one colour outline. The defaults match the live tool: threshold 128, then the picture's own cut, invert off, detail 3, specks 8, width 80 mm. The outline is imported as a shape.
+
+Still different: a Tinkercad `.lyl` is not unpacked into the live project format. Colour-layer tracing is not in this build; outline is the default and is the path that runs. The license line says MIT, which is this port. The live footer says AGPL-3.0. Sign-in was not completed in the headless capture. The Pages host is the same origin the live site already uses. If Google still refuses the chip, the client's authorized-origin setting is the blocker.
+
+Shots: `docs/shots/parity/rust-j3-home.png`, `rust-j3-tinkercad.png`, `rust-j3-svgtrace.png`.
+
 Round J2 fills out the Home dashboard.
 
 Five tiles: Create new 3D design, Continue workplane, Open a design or import geometry, Import from Tinkercad, and Image to SVG. The designs row has New folder, Back up all, Restore backup, Recent/Name, and grid or list. A backup is a ZIP of `.lyl` files, with a folder under `Folders/`, the same paths as the live backup. Restore brings back a design whose `.lyl` is this port's JSON. The install card offers Install now (the browser prompt, when Chrome or Edge has one), Not now for two weeks, and a close. The footer has User guide, the license line, What is new?, and Check for updates. The top bar runs the full width, with System and EN.
 
-Still different: Tinkercad's bookmark `.json` converter and the picture tracer's colour layers are not in this build. Those two tiles open the same steps and then this port's STL/SVG importer. The license line says MIT, which is this port. Live says AGPL-3.0. There is no Sign in with Google on the dashboard.
+Round J3 later adds the bookmark converter, the outline tracer, the icons, and the Google chip. The license line says MIT, which is this port. Live says AGPL-3.0.
 
 Shots: `docs/shots/parity/rust-j2-home.png`, `rust-j2-home-designs.png`.
 

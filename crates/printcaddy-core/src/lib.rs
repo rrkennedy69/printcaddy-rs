@@ -16,6 +16,8 @@ mod sketch;
 mod slicer;
 mod solids;
 mod stl;
+mod tinkercad;
+mod trace;
 mod updates;
 
 pub use arrange::{AlignAxis, AlignTarget};
@@ -46,6 +48,8 @@ pub use slicer::{
 };
 pub use solids::{filleted_box, shape_mesh, shape_mesh_with, FilletError, Shape, ShapeParams};
 pub use stl::{document_to_stl, import_stl, mesh_from_stl, mesh_to_stl_binary, StlError};
+pub use tinkercad::import_capture;
+pub use trace::{otsu, trace_outline, TraceOptions};
 pub use updates::{build_name, compare_builds, UpdateReport};
 
 /// Round a millimetre measure onto the snap grid. A step of 0 leaves the value alone.
