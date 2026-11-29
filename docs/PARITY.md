@@ -1,5 +1,13 @@
 # Parity
 
+Round J2 fills out the Home dashboard.
+
+Five tiles: Create new 3D design, Continue workplane, Open a design or import geometry, Import from Tinkercad, and Image to SVG. The designs row has New folder, Back up all, Restore backup, Recent/Name, and grid or list. A backup is a ZIP of `.lyl` files, with a folder under `Folders/`, the same paths as the live backup. Restore brings back a design whose `.lyl` is this port's JSON. The install card offers Install now (the browser prompt, when Chrome or Edge has one), Not now for two weeks, and a close. The footer has User guide, the license line, What is new?, and Check for updates. The top bar runs the full width, with System and EN.
+
+Still different: Tinkercad's bookmark `.json` converter and the picture tracer's colour layers are not in this build. Those two tiles open the same steps and then this port's STL/SVG importer. The license line says MIT, which is this port. Live says AGPL-3.0. There is no Sign in with Google on the dashboard.
+
+Shots: `docs/shots/parity/rust-j2-home.png`, `rust-j2-home-designs.png`.
+
 Round J turns on the Home dashboard.
 
 Home opens the start page over the editor. The bar says PrintCaddy and “Easy 3D CAD for 3D printing”, with a search field. The welcome guide folds open, and Hide puts it away. The tiles are Create new 3D design, Continue workplane, and Open a design or import geometry. Designs saved in this browser are listed under Browser, newest first or by name, as a grid or a list. Opening one returns to the editor. A new design starts empty. The swatch on a card is the default `#8A98A6`.

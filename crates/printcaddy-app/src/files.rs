@@ -55,6 +55,30 @@ pub fn pick_file(slot: Incoming, accept: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn pick_file(_slot: Incoming, _accept: &str) {}
 
+/// The browser install card, if the page caught `beforeinstallprompt`.
+#[cfg(target_arch = "wasm32")]
+pub fn prompt_install() -> bool {
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let Ok(prompt) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("__pcInstall")) else {
+        return false;
+    };
+    if prompt.is_undefined() || prompt.is_null() {
+        return false;
+    }
+    let _ = js_sys::Reflect::get(&prompt, &wasm_bindgen::JsValue::from_str("prompt"))
+        .ok()
+        .and_then(|fun| fun.dyn_ref::<js_sys::Function>().map(|fun| fun.call0(&prompt)));
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prompt_install() -> bool {
+    false
+}
+
 pub fn download_stl(bytes: &[u8]) {
     download_named("printcaddy.stl", "model/stl", bytes);
 }

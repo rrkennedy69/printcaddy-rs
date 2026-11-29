@@ -127,6 +127,13 @@ pub struct PrintCaddyApp {
     home_list: bool,
     home_welcome: bool,
     home_guide: bool,
+    folders: Vec<String>,
+    open_folder: Option<String>,
+    folder_draft: String,
+    naming_folder: bool,
+    show_tinkercad: bool,
+    show_trace: bool,
+    install_banner: bool,
     current_saved: Option<u64>,
     show_updates: bool,
     project_name: String,
@@ -260,6 +267,14 @@ impl PrintCaddyApp {
             home_list: false,
             home_welcome: false,
             home_guide: true,
+            folders: library::load_folders(),
+            open_folder: None,
+            folder_draft: String::new(),
+            naming_folder: false,
+            show_tinkercad: false,
+            show_trace: false,
+            install_banner: !library::install_dismissed()
+                && !library::install_snoozed(library::install_snooze_stamp(), library::now_ms()),
             current_saved: None,
             show_updates: false,
             project_name: "Untitled".into(),
@@ -557,6 +572,32 @@ impl PrintCaddyApp {
             }
             return;
         }
+        if name.to_lowercase().ends_with(".zip") {
+            let (found, folders) = library::unpack_design_backup(&bytes);
+            let mut added = 0;
+            for project in found {
+                if self.projects.iter().any(|saved| saved.name == project.name && saved.folder == project.folder) {
+                    continue;
+                }
+                let id = self.projects.iter().map(|saved| saved.id).max().unwrap_or(0) + 1;
+                self.projects.push(crate::library::SavedProject {
+                    id,
+                    name: project.name,
+                    body: project.body,
+                    folder: project.folder,
+                });
+                added += 1;
+            }
+            for folder in folders {
+                if !self.folders.iter().any(|name| name == &folder) {
+                    self.folders.push(folder);
+                }
+            }
+            library::store(&self.projects);
+            library::store_folders(&self.folders);
+            self.notice = format!("Restored {added} design(s).");
+            return;
+        }
         self.history.end();
         self.history.begin(&self.doc);
         let before = self.doc.objects().len();
@@ -566,6 +607,9 @@ impl PrintCaddyApp {
                 self.history.end();
                 let added = self.doc.objects().len().saturating_sub(before);
                 self.notice = format!("Imported {name} ({added})");
+                if self.show_home {
+                    self.show_home = false;
+                }
             }
             Err(err) => {
                 self.history.cancel();
@@ -1510,6 +1554,7 @@ impl eframe::App for PrintCaddyApp {
         self.take_project();
         self.take_drive();
         theme::apply(ctx, self.theme, self.mobile);
+        self.open_home_shot();
         if self.show_home {
             self.home_dashboard(ctx);
             return;
@@ -3619,6 +3664,39 @@ impl PrintCaddyApp {
         self.show_settings = open;
     }
 
+    fn open_home_shot(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static DONE: AtomicBool = AtomicBool::new(false);
+            if DONE.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            let Some(window) = web_sys::window() else {
+                return;
+            };
+            let Ok(search) = window.location().search() else {
+                return;
+            };
+            if search.contains("shot=home-designs") {
+                self.folders = vec!["Parts".into()];
+                self.projects = vec![
+                    crate::library::SavedProject { id: 1, name: "Bracket".into(), body: "{}".into(), folder: Some("Parts".into()) },
+                    crate::library::SavedProject { id: 2, name: "Clip".into(), body: "{}".into(), folder: None },
+                ];
+                self.open_folder = Some("Parts".into());
+                self.projects.push(crate::library::SavedProject { id: 3, name: "Handle".into(), body: "{}".into(), folder: Some("Parts".into()) });
+                self.show_home = true;
+            } else if search.contains("shot=home") {
+                self.projects.clear();
+                self.folders.clear();
+                self.open_folder = None;
+                self.install_banner = true;
+                self.show_home = true;
+            }
+        }
+    }
+
     fn remember_current(&mut self) {
         if self.doc.objects().is_empty() {
             return;
@@ -3640,8 +3718,13 @@ impl PrintCaddyApp {
         let mut create = false;
         let mut back = false;
         let mut import = false;
+        let mut tinkercad = false;
+        let mut trace = false;
+        let mut backup = false;
+        let mut restore = false;
         let mut open_id = None;
         let mut delete_id = None;
+        let mut move_to: Option<(u64, Option<String>)> = None;
         let screen = ctx.screen_rect();
         let ink = egui::Color32::from_rgb(87, 63, 38);
         let title = egui::Color32::from_rgb(35, 26, 17);
@@ -3666,30 +3749,40 @@ impl PrintCaddyApp {
                 egui::Frame::NONE
                     .fill(egui::Color32::from_rgb(250, 247, 243))
                     .show(ui, |ui| {
-                        egui::Frame::NONE
-                            .fill(egui::Color32::WHITE)
-                            .inner_margin(egui::Margin::symmetric(16, 12))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new("PrintCaddy")
-                                            .size(23.0)
-                                            .strong()
-                                            .color(title),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new("Easy 3D CAD for 3D printing")
-                                            .color(muted)
-                                            .size(14.0),
-                                    );
-                                    ui.add_space(20.0);
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.home_query)
-                                            .hint_text("Search designs")
-                                            .desired_width(320.0),
-                                    );
+                        let bar = ui.available_width().max(screen.width());
+                        let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(bar, 64.0), egui::Sense::hover());
+                        ui.painter().rect_filled(bar_rect, 0.0, egui::Color32::WHITE);
+                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bar_rect.shrink2(egui::vec2(16.0, 8.0))), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new("PrintCaddy").size(23.0).strong().color(title));
+                                    ui.label(egui::RichText::new("Easy 3D CAD for 3D printing").size(13.0).color(muted));
+                                });
+                                ui.add_space(24.0);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.home_query)
+                                        .hint_text("Search designs")
+                                        .desired_width(420.0),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.menu_button(lang_label(&self.lang), |ui| {
+                                        for (code, label) in [("en", "English"), ("de", "Deutsch"), ("fr", "Français"), ("es", "Español")] {
+                                            if ui.button(label).clicked() {
+                                                self.lang = code.into();
+                                            }
+                                        }
+                                    });
+                                    ui.menu_button("System", |ui| {
+                                        for theme in crate::theme::ThemeId::ALL {
+                                            if ui.selectable_label(self.theme == theme, theme.label()).clicked() {
+                                                self.theme = theme;
+                                                library::store_settings(theme.label(), self.mobile);
+                                            }
+                                        }
+                                    });
                                 });
                             });
+                        });
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             ui.set_width(screen.width());
                             ui.add_space(18.0);
@@ -3754,50 +3847,108 @@ impl PrintCaddyApp {
                                     ui.add_space(16.0);
                                     }
                                     ui.horizontal(|ui| {
-                                        if home_tile(ui, true, "Create new 3D design") {
-                                            create = true;
-                                        }
-                                        if home_tile(ui, false, "Continue workplane") {
-                                            back = true;
-                                        }
-                                        if home_tile(ui, false, "Open a design or import geometry") {
-                                            import = true;
-                                        }
+                                        if home_tile(ui, "create", "Create new 3D design") { create = true; }
+                                        if home_tile(ui, "clock", "Continue workplane") { back = true; }
+                                        if home_tile(ui, "box", "Open a design or import geometry") { import = true; }
+                                        if home_tile(ui, "box", "Import from Tinkercad") { tinkercad = true; }
+                                        if home_tile(ui, "image", "Image to SVG") { trace = true; }
                                     });
-                                    ui.add_space(18.0);
-                                    ui.label(
-                                        egui::RichText::new("Designs")
-                                            .size(28.0)
-                                            .strong()
-                                            .color(egui::Color32::from_rgb(85, 60, 33)),
-                                    );
+                                    ui.add_space(12.0);
+                                    if self.install_banner {
+                                        egui::Frame::NONE
+                                            .fill(egui::Color32::from_rgb(255, 241, 220))
+                                            .stroke(egui::Stroke::new(2.0, egui::Color32::from_rgb(224, 138, 44)))
+                                            .corner_radius(10.0)
+                                            .inner_margin(14.0)
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(egui::RichText::new("Install PrintCaddy as an app").strong().color(egui::Color32::from_rgb(74, 47, 16)));
+                                                    if ui.button("Install now").clicked() && !files::prompt_install() {
+                                                        self.notice = "This browser has not offered to install the page. Chrome or Edge on https can.".into();
+                                                    }
+                                                    if ui.button("Not now").clicked() {
+                                                        library::snooze_install(library::now_ms());
+                                                        self.install_banner = false;
+                                                    }
+                                                    if ui.button("×").clicked() {
+                                                        library::dismiss_install();
+                                                        self.install_banner = false;
+                                                    }
+                                                });
+                                                ui.label("As an app, PrintCaddy starts faster, works without internet, has its own icon and window, and does not have to be loaded again each time. You lose nothing: your designs stay as they are, and PrintCaddy still tells you when a new version is out.");
+                                            });
+                                        ui.add_space(12.0);
+                                    }
                                     ui.horizontal(|ui| {
                                         let count = self.projects.len();
-                                        ui.label(
-                                            egui::RichText::new(format!("Browser ({count})"))
-                                                .size(19.0)
-                                                .strong()
-                                                .color(egui::Color32::from_rgb(85, 60, 33)),
-                                        );
-                                        ui.add_space(12.0);
-                                        if ui.selectable_label(!self.home_by_name, "Recent").clicked() {
-                                            self.home_by_name = false;
-                                        }
-                                        if ui.selectable_label(self.home_by_name, "Name").clicked() {
-                                            self.home_by_name = true;
-                                        }
-                                        if ui.selectable_label(!self.home_list, "Grid").clicked() {
-                                            self.home_list = false;
-                                        }
-                                        if ui.selectable_label(self.home_list, "List").clicked() {
-                                            self.home_list = true;
-                                        }
+                                        ui.label(egui::RichText::new(format!("Designs ({count})")).size(28.0).strong().color(egui::Color32::from_rgb(85, 60, 33)));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.selectable_label(self.home_list, "List").clicked() { self.home_list = true; }
+                                            if ui.selectable_label(!self.home_list, "Grid").clicked() { self.home_list = false; }
+                                            egui::ComboBox::from_id_salt("home-sort")
+                                                .selected_text(if self.home_by_name { "Name" } else { "Recent" })
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(&mut self.home_by_name, false, "Recent");
+                                                    ui.selectable_value(&mut self.home_by_name, true, "Name");
+                                                });
+                                            if ui.button("Restore backup").clicked() { restore = true; }
+                                            if ui.button("Back up all").clicked() { backup = true; }
+                                            if ui.button("New folder").clicked() { self.naming_folder = true; }
+                                        });
                                     });
+                                    if let Some(folder) = &self.open_folder {
+                                        if ui.button(format!("Designs / {folder}")).clicked() {
+                                            self.open_folder = None;
+                                        }
+                                    }
+                                    if self.naming_folder {
+                                        ui.horizontal(|ui| {
+                                            ui.label("Folder name");
+                                            ui.text_edit_singleline(&mut self.folder_draft);
+                                            if ui.button("Create").clicked() {
+                                                let name = self.folder_draft.trim().to_string();
+                                                if !name.is_empty() && !self.folders.iter().any(|folder| folder == &name) {
+                                                    self.folders.push(name);
+                                                    library::store_folders(&self.folders);
+                                                }
+                                                self.folder_draft.clear();
+                                                self.naming_folder = false;
+                                            }
+                                        });
+                                    }
                                     ui.add_space(8.0);
-                                    let listed = library::listed_projects(&self.projects, &self.home_query, self.home_by_name);
-                                    if listed.is_empty() {
-                                        ui.label(egui::RichText::new("No designs yet").strong().size(16.0).color(ink));
-                                        ui.label("Create a 3D design and it will appear here.");
+                                    let mut listed = library::listed_projects(&self.projects, &self.home_query, self.home_by_name);
+                                    listed.retain(|project| project.folder == self.open_folder);
+                                    if self.open_folder.is_none() {
+                                        ui.horizontal_wrapped(|ui| {
+                                            for folder in self.folders.clone() {
+                                                let count = self.projects.iter().filter(|project| project.folder.as_deref() == Some(folder.as_str())).count();
+                                                egui::Frame::NONE.fill(card).stroke(egui::Stroke::new(1.0, line)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
+                                                    ui.set_width(190.0);
+                                                    ui.label(egui::RichText::new("Folder").color(muted).size(12.0));
+                                                    ui.label(egui::RichText::new(&folder).strong().color(ink));
+                                                    ui.label(format!("{count} design{}", if count == 1 { "" } else { "s" }));
+                                                    if ui.button("Open").clicked() {
+                                                        self.open_folder = Some(folder.clone());
+                                                    }
+                                                });
+                                            }
+                                        });
+                                    }
+                                    if listed.is_empty() && self.open_folder.is_none() && self.folders.is_empty() {
+                                        egui::Frame::NONE
+                                            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(230, 220, 205)))
+                                            .corner_radius(8.0)
+                                            .inner_margin(28.0)
+                                            .show(ui, |ui| {
+                                                ui.set_min_width((screen.width() - 120.0).max(240.0));
+                                                ui.vertical_centered(|ui| {
+                                                    ui.label(egui::RichText::new("No designs yet").strong().size(16.0).color(ink));
+                                                    ui.label("Create a 3D design and it will appear here.");
+                                                });
+                                            });
+                                    } else if listed.is_empty() {
+                                        ui.label("Nothing in this folder yet.");
                                     } else if self.home_list {
                                         for project in listed {
                                             ui.horizontal(|ui| {
@@ -3810,6 +3961,18 @@ impl PrintCaddyApp {
                                                 if ui.button("Delete").clicked() {
                                                     delete_id = Some(project.id);
                                                 }
+                                                egui::ComboBox::from_id_salt(("move", project.id))
+                                                    .selected_text(project.folder.clone().unwrap_or_else(|| "Move".into()))
+                                                    .show_ui(ui, |ui| {
+                                                        if ui.button("Designs (no folder)").clicked() {
+                                                            move_to = Some((project.id, None));
+                                                        }
+                                                        for folder in &self.folders {
+                                                            if ui.button(folder).clicked() {
+                                                                move_to = Some((project.id, Some(folder.clone())));
+                                                            }
+                                                        }
+                                                    });
                                             });
                                         }
                                     } else {
@@ -3838,9 +4001,40 @@ impl PrintCaddyApp {
                                                                 delete_id = Some(project.id);
                                                             }
                                                         });
+                                                        egui::ComboBox::from_id_salt(("move-card", project.id))
+                                                            .selected_text("Move")
+                                                            .show_ui(ui, |ui| {
+                                                                if ui.button("Designs (no folder)").clicked() {
+                                                                    move_to = Some((project.id, None));
+                                                                }
+                                                                for folder in &self.folders {
+                                                                    if ui.button(folder).clicked() {
+                                                                        move_to = Some((project.id, Some(folder.clone())));
+                                                                    }
+                                                                }
+                                                            });
                                                     });
                                             }
                                         });
+                                    }
+                                    ui.add_space(22.0);
+                                    ui.separator();
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("User guide").color(ink));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label("v1");
+                                            if ui.button("What is new?").clicked() {
+                                                self.show_home = false;
+                                                self.show_updates = true;
+                                            }
+                                            ui.label("Source code & license (MIT)");
+                                        });
+                                    });
+                                    ui.label(egui::RichText::new("Tinkercad is a trademark of Autodesk, Inc. PrintCaddy is an independent project and is not affiliated with, endorsed or sponsored by Autodesk.").size(12.0).color(muted));
+                                    ui.label(egui::RichText::new("PrintCaddy — this Rust port. The live site is based on layerling by hermedia, licensed under the GNU AGPL-3.0.").size(12.0).color(muted));
+                                    if ui.button("Check for updates").clicked() {
+                                        self.show_home = false;
+                                        self.show_updates = true;
                                     }
                                 });
                             });
@@ -3862,6 +4056,20 @@ impl PrintCaddyApp {
         if import {
             self.show_home = false;
             self.show_import = true;
+        }
+        if tinkercad {
+            self.show_tinkercad = true;
+        }
+        if trace {
+            self.show_trace = true;
+        }
+        if backup {
+            let bytes = library::pack_design_backup(&self.projects, &self.folders);
+            files::download_named("printcaddy-backup.zip", "application/zip", &bytes);
+            self.notice = "Backed up every design in this browser.".into();
+        }
+        if restore {
+            files::pick_file(self.incoming.clone(), ".zip,application/zip");
         }
         if let Some(id) = open_id {
             match library::open_saved(&self.projects, id) {
@@ -3889,6 +4097,43 @@ impl PrintCaddyApp {
             }
             library::store(&self.projects);
             self.notice = "Deleted the design.".into();
+        }
+        if let Some((id, folder)) = move_to {
+            if let Some(project) = self.projects.iter_mut().find(|project| project.id == id) {
+                project.folder = folder;
+            }
+            library::store(&self.projects);
+        }
+        if self.show_tinkercad {
+            egui::Window::new("Import from Tinkercad").show(ctx, |ui| {
+                ui.label("Easiest way");
+                ui.label("1. In Tinkercad, click Export, then .STL. A file is saved.");
+                ui.label("2. Choose that file below. Each object comes in as its own piece, in #8A98A6. Holes stay holes when the file says so.");
+                ui.label("STL, OBJ, SVG and 3MF use this port's importer. A bookmark .json or .lyl needs the live converter, which is not in this build.");
+                if ui.button("Choose file…").clicked() {
+                    self.show_tinkercad = false;
+                    self.show_home = false;
+                    self.show_import = true;
+                }
+                if ui.button("Close").clicked() {
+                    self.show_tinkercad = false;
+                }
+            });
+        }
+        if self.show_trace {
+            egui::Window::new("Image to SVG").show(ctx, |ui| {
+                ui.label("Choose a picture to start. Logos, drawings and clear photos with good contrast work best.");
+                ui.label("This build traces a light picture into one dark outline and adds it as a sketch. Width follows the picture.");
+                if ui.button("Choose a picture…").clicked() {
+                    self.show_trace = false;
+                    self.show_home = false;
+                    self.show_import = true;
+                    self.notice = "Choose a PNG or JPG. If it is an SVG already, it imports as a sketch.".into();
+                }
+                if ui.button("Close").clicked() {
+                    self.show_trace = false;
+                }
+            });
         }
     }
 
@@ -4572,7 +4817,7 @@ fn colour_from_hex(text: &str) -> printcaddy_core::Color {
         .unwrap_or(DEFAULT_MODEL_COLOR)
 }
 
-fn home_tile(ui: &mut egui::Ui, create: bool, label: &str) -> bool {
+fn home_tile(ui: &mut egui::Ui, kind: &str, label: &str) -> bool {
     let ink = Color32::from_rgb(87, 63, 38);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(250.0, 88.0), Sense::click());
     let fill = if response.hovered() {
@@ -4587,24 +4832,27 @@ fn home_tile(ui: &mut egui::Ui, create: bool, label: &str) -> bool {
     };
     ui.painter().rect_filled(rect, 8.0, fill);
     ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
-    let icon = Rect::from_min_size(rect.min + egui::vec2(16.0, 22.0), egui::vec2(44.0, 44.0));
-    if create {
-        ui.painter().rect_filled(icon, 8.0, Color32::from_rgb(221, 121, 6));
-        ui.painter().text(
-            icon.center(),
-            egui::Align2::CENTER_CENTER,
-            "+",
-            egui::FontId::proportional(26.0),
-            Color32::WHITE,
-        );
+    let icon = Rect::from_min_size(rect.min + egui::vec2(14.0, 22.0), egui::vec2(36.0, 44.0));
+    let mark = match kind {
+        "create" => "+",
+        "clock" => "◷",
+        "image" => "▣",
+        _ => "⧉",
+    };
+    if kind == "create" {
+        let square = Rect::from_min_size(icon.min, egui::vec2(36.0, 36.0));
+        ui.painter().rect_filled(square, 8.0, Color32::from_rgb(221, 121, 6));
+        ui.painter().text(square.center(), egui::Align2::CENTER_CENTER, mark, egui::FontId::proportional(22.0), Color32::WHITE);
+    } else {
+        ui.painter().text(icon.left_center() + egui::vec2(10.0, 0.0), egui::Align2::CENTER_CENTER, mark, egui::FontId::proportional(22.0), ink);
     }
-    ui.painter().text(
-        icon.right_center() + egui::vec2(14.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(15.0),
+    let galley = ui.painter().layout(
+        label.to_string(),
+        egui::FontId::proportional(14.0),
         ink,
+        (rect.right() - icon.right() - 24.0).max(80.0),
     );
+    ui.painter().galley(icon.right_top() + egui::vec2(12.0, 8.0), galley, ink);
     response.clicked()
 }
 

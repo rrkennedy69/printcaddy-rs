@@ -26,6 +26,10 @@
       }
     </style>
     <script>
+      window.addEventListener("beforeinstallprompt", function (event) {
+        event.preventDefault();
+        window.__pcInstall = event;
+      });
       // iPad Safari turns a pinch into a page zoom unless the gesture is cancelled.
       ["gesturestart", "gesturechange", "gestureend"].forEach(function (name) {
         window.addEventListener(name, function (event) { event.preventDefault(); }, { passive: false });
