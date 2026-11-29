@@ -1,5 +1,11 @@
 # Parity
 
+Round AS removes the stray plate chip.
+
+The editor no longer draws the “01 Lock” tile on the bed. The live site has no such chip. Lock and unlock of a selected body stay on the inspector button and in the object list. Plate lock in the document model is unchanged.
+
+Shot: `docs/shots/parity/rust-as-editor.png`.
+
 Round J3 finishes the Home leftovers that could be made solid.
 
 The five tiles and the toolbar use drawn icons: plus, clock, open box with an arrow, a chart, folder, archive, restore, sort, grid, and list, plus a sun and a globe on System and EN. Tile labels are 16 px. Buttons are rounded with a border. The install card puts the download mark on the left, the title and sentence in the middle, and a filled orange Install now with Not now under it and an X on the right. Welcome uses a chevron and an X. The footer keeps User guide on the left and the license, What is new?, and the version on the right. A chip at the bottom right says Not signed in and Sign in with Google. It uses the client id the live site already ships. No new client was created.
@@ -201,7 +207,7 @@ The slicer engine (CuraEngine, supports, ironing, gyroid, and the rest) is out o
 | Item | Before | After this round |
 | --- | --- | --- |
 | Extra plates | Matching for the three-per-row layout, add, and delete. | Unchanged. |
-| Floor tile for delete and lock | Missing. The buttons were in the left column. | Each plate has a small tile on the bed with its number, Lock, and Delete. Plate 1 cannot be deleted. |
+| Floor tile for delete and lock | Missing. The buttons were in the left column. | Removed in round AS. The live site has no “01 Lock” chip. Body lock stays on the inspector. |
 | Keyboard camera | Missing. | Keys 1–6 jump Front, Back, Left, Right, Top, Bottom, unless a text field has focus. The Shortcuts window can rebind those six keys for this visit. |
 | Undo, redo, delete keys | Matching. Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, Delete, Backspace. | Unchanged. The shortcut window lists them. It does not rebind them. |
 | Languages | Missing. Live has a long language menu. | The ribbon menu switches English, German, French, and Spanish for the toolbar words only. |

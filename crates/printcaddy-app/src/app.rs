@@ -1892,7 +1892,6 @@ impl eframe::App for PrintCaddyApp {
         self.cookie_window(ctx);
         self.face_window(ctx);
         self.shortcuts_window(ctx);
-        self.plate_tiles(ctx, view_rect);
         self.projects_window(ctx);
         self.updates_window(ctx);
         self.exchange_windows(ctx);
@@ -3156,79 +3155,6 @@ impl PrintCaddyApp {
             });
         self.rebind = rebind;
         self.show_shortcuts = open;
-    }
-
-    fn plate_tiles(&mut self, ctx: &egui::Context, rect: Rect) {
-        if rect.width() < 8.0 {
-            return;
-        }
-        let aspect = Self::aspect_of(rect);
-        let tiles: Vec<_> = self
-            .doc
-            .plate_layouts()
-            .iter()
-            .map(|plate| {
-                let at = glam::Vec3::new(
-                    plate.center_x,
-                    0.6,
-                    plate.center_z + PLATE_SIZE_MM * 0.5 - 22.0,
-                );
-                (
-                    plate.slot,
-                    plate.number,
-                    overlay::project(&self.camera, aspect, rect, at),
-                )
-            })
-            .collect();
-        let mut lock_slot = None;
-        let mut delete_slot = None;
-        for (slot, number, screen) in tiles {
-            let Some(screen) = screen else {
-                continue;
-            };
-            let locked = self.doc.plate_is_locked(slot);
-            egui::Area::new(egui::Id::new(("plate-tile", slot)))
-                .order(egui::Order::Foreground)
-                .fixed_pos(screen)
-                .show(ctx, |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{number:02}"));
-                            if ui.button(if locked { "Unlock" } else { "Lock" }).clicked() {
-                                lock_slot = Some((slot, !locked));
-                            }
-                            if slot != 0 && ui.button("Delete").clicked() {
-                                delete_slot = Some(slot);
-                            }
-                        });
-                    });
-                });
-        }
-        if let Some((slot, locked)) = lock_slot {
-            self.history.end();
-            self.history.begin(&self.doc);
-            self.doc.lock_plate(slot, locked);
-            self.history.end();
-            self.notice = if locked {
-                "Locked the plate.".into()
-            } else {
-                "Unlocked the plate.".into()
-            };
-        }
-        if let Some(slot) = delete_slot {
-            self.history.end();
-            self.history.begin(&self.doc);
-            match self.doc.delete_plate(slot) {
-                Ok(()) => {
-                    self.history.end();
-                    self.notice = "Deleted the plate. Its bodies moved beside the grid.".into();
-                }
-                Err(err) => {
-                    self.history.cancel();
-                    self.notice = err;
-                }
-            }
-        }
     }
 
     fn exchange_windows(&mut self, ctx: &egui::Context) {
